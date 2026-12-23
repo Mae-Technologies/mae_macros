@@ -358,7 +358,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
             where
                 #ctx: ::core::clone::Clone + mae::context::ContextAccessor,
             {
-                mae::posting::confirm_ctx(&ctx)?;
+                mae::posting::confirm_ctx(ctx)?;
                 let mut posting = mae::posting::PostingContext::new(#create_details {
                     row,
                     written_id: None,
@@ -377,7 +377,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
             where
                 #ctx: ::core::clone::Clone + mae::context::ContextAccessor,
             {
-                mae::posting::confirm_ctx(&ctx)?;
+                mae::posting::confirm_ctx(ctx)?;
                 let mut posting = mae::posting::PostingContext::new(#edit_details {
                     id,
                     row,
