@@ -154,7 +154,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
 
         impl<#ctx> mae::posting::PostingStep<#create_details> for #create_step<#ctx>
         where
-            #ctx: mae::context::ContextAccessor,
+            #ctx: mae::context::ContextAccessor + Send,
         {
             fn name(&self) -> &str {
                 "try_create"
@@ -190,7 +190,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
                         return Err(mae::posting::PostingError::new(err.to_string()));
                     }
                     let pool = mae::context::ContextAccessor::pg_context(&self.ctx).db_pool.clone();
-                    let inserted = match sqlx::query_with(&sql, args).fetch_one(pool.as_ref()).await {
+                    let inserted = match sqlx::query_with(sqlx::AssertSqlSafe(sql), args).fetch_one(pool.as_ref()).await {
                         Ok(inserted) => inserted,
                         Err(err) => return Err(mae::posting::PostingError::new(err.to_string())),
                     };
@@ -216,7 +216,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
                         #schema
                     );
                     let pool = mae::context::ContextAccessor::pg_context(&self.ctx).db_pool.clone();
-                    if let Err(err) = sqlx::query(&sql).bind(id).execute(pool.as_ref()).await {
+                    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id).execute(pool.as_ref()).await {
                         return Err(mae::posting::PostingError::new(err.to_string()));
                     }
                     Ok(())
@@ -236,7 +236,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
 
         impl<#ctx> mae::posting::PostingStep<#edit_details> for #edit_step<#ctx>
         where
-            #ctx: mae::context::ContextAccessor,
+            #ctx: mae::context::ContextAccessor + Send,
         {
             fn name(&self) -> &str {
                 "try_edit"
@@ -256,7 +256,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
                     let id = posting.write_details.id;
                     let pool = mae::context::ContextAccessor::pg_context(&self.ctx).db_pool.clone();
                     let read_sql = format!("SELECT * FROM {} WHERE id = $1", #schema);
-                    let prior = match sqlx::query_as::<_, #repo_ident>(&read_sql)
+                    let prior = match sqlx::query_as::<_, #repo_ident>(sqlx::AssertSqlSafe(read_sql))
                         .bind(id)
                         .fetch_optional(pool.as_ref())
                         .await
@@ -290,7 +290,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
                     if let Err(err) = sqlx::Arguments::add(&mut args, id) {
                         return Err(mae::posting::PostingError::new(err.to_string()));
                     }
-                    if let Err(err) = sqlx::query_with(&sql, args).execute(pool.as_ref()).await {
+                    if let Err(err) = sqlx::query_with(sqlx::AssertSqlSafe(sql), args).execute(pool.as_ref()).await {
                         return Err(mae::posting::PostingError::new(err.to_string()));
                     }
                     posting.write_details.prior = prior;
@@ -316,7 +316,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
                         .join(", ");
                     let sql = format!("UPDATE {} SET {} WHERE id = $1", #schema, set_list);
                     let pool = mae::context::ContextAccessor::pg_context(&self.ctx).db_pool.clone();
-                    let query = sqlx::query(&sql)
+                    let query = sqlx::query(sqlx::AssertSqlSafe(sql))
                         .bind(id)
                         #(.bind(&prior.#restore_fields))*;
                     if let Err(err) = query.execute(pool.as_ref()).await {
@@ -337,7 +337,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
             {
                 let sql = format!("SELECT * FROM {}", #schema);
                 let pool = mae::context::ContextAccessor::pg_context(ctx).db_pool.clone();
-                sqlx::query_as::<_, Self>(&sql).fetch_all(pool.as_ref()).await
+                sqlx::query_as::<_, Self>(sqlx::AssertSqlSafe(sql)).fetch_all(pool.as_ref()).await
             }
 
             /// Read on a context recorded as the `queue` login. Same statement as [`select`](Self::select).
