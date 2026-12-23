@@ -17,6 +17,8 @@
 //!   columns and deriving [`MaeRepo`] plus the required SQL helper types.
 //! - [`schema_root`] — like [`schema`] but omits the `sys_client` foreign-key
 //!   column; used for the root `sys_client` table itself.
+//! - [`trx_schema`] — books post and edit. Emits `select`, `try_create`, and
+//!   `try_edit`. Does not emit `insert`, `update`, or `delete`.
 //! - [`mae_test`] — wraps an `async fn` test in a multi-threaded Tokio runtime,
 //!   enforces Mae hygiene rules (no raw `.unwrap()`/`assert*!`), and supports
 //!   optional docker-gating and teardown.
@@ -38,13 +40,12 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
     Data::Struct,
-    DataStruct, DeriveInput,
-    Fields::{self, Named},
-    FieldsNamed, Ident, ItemFn, LitStr, Token,
+    DataStruct, DeriveInput, Fields, Ident, ItemFn, LitStr, Token,
     parse::{Parse, ParseStream},
     parse_macro_input
 };
 
+mod bound_schema;
 mod util;
 use util::*;
 
@@ -203,70 +204,13 @@ impl Parse for Args {
 /// ```
 #[proc_macro_attribute]
 pub fn schema(args: TokenStream, input: TokenStream) -> TokenStream {
-    let Args { ctx, schema, .. } = parse_macro_input!(args as Args);
-    let ast = parse_macro_input!(input as DeriveInput);
-
-    let repo_ident = &ast.ident;
-    let repo_attrs = &ast.attrs;
-
-    // confirm the macro is being called on a Struct Type and extract the fields.
-    let fields = match ast.data {
-        Struct(DataStruct { fields: Named(FieldsNamed { ref named, .. }), .. }) => named,
-        _ => {
-            return syn::Error::new_spanned(
-                repo_ident,
-                "schema only works for structs with named fields"
-            )
-            .to_compile_error()
-            .into();
-        }
-    };
-
-    // rebuild the struct fields
-    let params = fields.iter().map(|f| {
-        let name = &f.ident;
-        let ty = &f.ty;
-        let attrs = &f.attrs;
-        quote! {
-            #(#attrs)*
-            pub #name: #ty
-        }
-    });
-
-    // rebuild repo struct with the existing fields and default fields for the repo
-    // NOTE: here, we are deriving the Repo with the proc_macro_derive fn from above
-    let repo = quote! {
-
-        #(#repo_attrs)*
-        #[derive(mae::repo::macros::MaeRepo, Debug, sqlx::FromRow, serde::Serialize, serde::Deserialize, Clone)]
-        pub struct #repo_ident {
-            #[locked]
-            pub id: i32,
-            #[insert_only]
-            pub sys_client: i32,
-            pub status: mae::repo::default::DomainStatus,
-            #(#params,)*
-            pub comment: Option<String>,
-            #[sqlx(json)]
-            pub tags: serde_json::Value,
-            #[sqlx(json)]
-            pub sys_detail: serde_json::Value,
-            #[locked]
-            pub created_by: i32,
-            #[locked]
-            pub updated_by: i32,
-            #[locked]
-            pub created_at: chrono::DateTime<chrono::Utc>,
-            #[locked]
-            pub updated_at: chrono::DateTime<chrono::Utc>,
-        }
-        impl mae::repo::__private__::Build<#ctx, InsertRow, UpdateRow, Field, PatchField> for #repo_ident {
-            fn schema() -> String {
-                #schema.to_string()
-            }
-        }
-    };
-    repo.into()
+    bound_schema::expand_attr(
+        args,
+        input,
+        true,
+        false,
+        "schema only works for structs with named fields"
+    )
 }
 
 /// Like [`schema`] but omits the auto-injected `sys_client` field.
@@ -297,63 +241,31 @@ pub fn schema(args: TokenStream, input: TokenStream) -> TokenStream {
 /// ```
 #[proc_macro_attribute]
 pub fn schema_root(args: TokenStream, input: TokenStream) -> TokenStream {
-    let Args { ctx, schema, .. } = parse_macro_input!(args as Args);
-    let ast = parse_macro_input!(input as DeriveInput);
+    bound_schema::expand_attr(
+        args,
+        input,
+        false,
+        false,
+        "schema_root only works for structs with named fields"
+    )
+}
 
-    let repo_ident = &ast.ident;
-    let repo_attrs = &ast.attrs;
-
-    let fields = match ast.data {
-        Struct(DataStruct { fields: Named(FieldsNamed { ref named, .. }), .. }) => named,
-        _ => {
-            return syn::Error::new_spanned(
-                repo_ident,
-                "schema_root only works for structs with named fields"
-            )
-            .to_compile_error()
-            .into();
-        }
-    };
-
-    let params = fields.iter().map(|f| {
-        let name = &f.ident;
-        let ty = &f.ty;
-        let attrs = &f.attrs;
-        quote! {
-            #(#attrs)*
-            pub #name: #ty
-        }
-    });
-
-    let repo = quote! {
-        #(#repo_attrs)*
-        #[derive(mae::repo::macros::MaeRepo, Debug, sqlx::FromRow, serde::Serialize, serde::Deserialize, Clone)]
-        pub struct #repo_ident {
-            #[locked]
-            pub id: i32,
-            pub status: mae::repo::default::DomainStatus,
-            #(#params,)*
-            pub comment: Option<String>,
-            #[sqlx(json)]
-            pub tags: serde_json::Value,
-            #[sqlx(json)]
-            pub sys_detail: serde_json::Value,
-            #[locked]
-            pub created_by: i32,
-            #[locked]
-            pub updated_by: i32,
-            #[locked]
-            pub created_at: chrono::DateTime<chrono::Utc>,
-            #[locked]
-            pub updated_at: chrono::DateTime<chrono::Utc>,
-        }
-        impl mae::repo::__private__::Build<#ctx, InsertRow, UpdateRow, Field, PatchField> for #repo_ident {
-            fn schema() -> String {
-                #schema.to_string()
-            }
-        }
-    };
-    repo.into()
+/// Books table. Same columns as [`schema`], including `sys_client`.
+///
+/// Emits `select`, `select_as_queue`, `try_create`, and `try_edit`.
+/// Does not emit `insert`, `update`, or `delete`. `try_create` and `try_edit`
+/// start with `confirm_ctx(&ctx)?` and then one `PostingController::attempt`.
+/// Create's undo sets `posting_status` to `reversed`. Edit's undo writes the
+/// prior row back. Neither undo is a `DELETE`.
+#[proc_macro_attribute]
+pub fn trx_schema(args: TokenStream, input: TokenStream) -> TokenStream {
+    bound_schema::expand_attr(
+        args,
+        input,
+        true,
+        true,
+        "trx_schema only works for structs with named fields"
+    )
 }
 
 /// Derives the full Mae repository SQL helper types for a struct.
