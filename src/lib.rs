@@ -254,8 +254,9 @@ pub fn schema_root(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// Emits `select`, `select_as_queue`, `try_create`, and `try_edit`.
 /// Does not emit `insert`, `update`, or `delete`. `try_create` and `try_edit`
-/// start with `confirm_ctx(&ctx)?` and then one `PostingController::attempt`.
-/// Create's undo sets `posting_status` to `reversed`. Edit's undo writes the
+/// start with `confirm_ctx(ctx)?` and then one `PostingController::attempt`.
+/// Create's undo sets `posting_status` to `reversed` when the struct has that
+/// column. Otherwise it sets `status` to `deleted`. Edit's undo writes the
 /// prior row back. Neither undo is a `DELETE`.
 #[proc_macro_attribute]
 pub fn trx_schema(args: TokenStream, input: TokenStream) -> TokenStream {

@@ -133,6 +133,13 @@ fn repo_struct(
     }
 }
 
+fn field_named(ast: &DeriveInput, name: &str) -> bool {
+    let Ok(fields) = named_fields(ast, "named") else {
+        return false;
+    };
+    fields.iter().any(|field| field.ident.as_ref().is_some_and(|ident| ident == name))
+}
+
 fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::TokenStream {
     let repo_ident = &ast.ident;
     let create_step = format_ident!("{repo_ident}TryCreateStep");
@@ -142,6 +149,21 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
     let restore_cols = restore_columns(ast);
     let restore_fields =
         restore_cols.iter().map(|name| format_ident!("{name}")).collect::<Vec<_>>();
+    let create_undo_sql = if field_named(ast, "posting_status") {
+        quote! {
+            let sql = format!(
+                "UPDATE {} SET posting_status = 'reversed' WHERE id = $1",
+                #schema
+            );
+        }
+    } else {
+        quote! {
+            let sql = format!(
+                "UPDATE {} SET status = 'deleted' WHERE id = $1",
+                #schema
+            );
+        }
+    };
     quote! {
         struct #create_details {
             row: InsertRow,
@@ -211,10 +233,7 @@ fn books_api(ctx: &Ident, schema: &LitStr, ast: &DeriveInput) -> proc_macro2::To
                     let Some(id) = posting.write_details.written_id else {
                         return Ok(());
                     };
-                    let sql = format!(
-                        "UPDATE {} SET posting_status = 'reversed' WHERE id = $1",
-                        #schema
-                    );
+                    #create_undo_sql
                     let pool = mae::context::ContextAccessor::pg_context(&self.ctx).db_pool.clone();
                     if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id).execute(pool.as_ref()).await {
                         return Err(mae::posting::PostingError::new(err.to_string()));
@@ -463,6 +482,17 @@ mod tests {
         }
         if text.contains("DELETE") {
             return Err("undo used DELETE".to_string());
+        }
+        if !text.contains("status = 'deleted'") {
+            return Err("a table without posting_status must undo by status".to_string());
+        }
+        if text.contains("posting_status = 'reversed'") {
+            return Err("emitted posting_status undo without that column".to_string());
+        }
+        let posted =
+            expanded("struct Item { pub name: String, pub posting_status: String }", true, true)?;
+        if !posted.contains("posting_status = 'reversed'") {
+            return Err("posting_status undo missing".to_string());
         }
         Ok(())
     }
