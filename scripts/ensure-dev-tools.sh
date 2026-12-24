@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export CARGO_INSTALL_ROOT=/cargo-tools
-export PATH="/cargo-tools/bin:$PATH"
-
-mkdir -p /cargo-tools/bin
-
-# Resolve the sqlx version from the mounted Cargo.lock.
-# This keeps the CLI aligned with the app dependency graph.
+# sqlx-cli is installed in the dev image from Cargo.lock. This script only checks it.
 SQLX_VERSION="$(
   awk '
     $0 == "[[package]]" { in_pkg=1; name=""; version="" }
@@ -17,26 +11,22 @@ SQLX_VERSION="$(
   ' Cargo.lock
 )"
 
-if [ -z "$SQLX_VERSION" ]; then
+if [[ -z "$SQLX_VERSION" ]]; then
   echo "could not resolve sqlx version from Cargo.lock"
   exit 1
 fi
 
-if command -v sqlx >/dev/null 2>&1; then
-  INSTALLED_VERSION="$(sqlx --version | awk '{print $2}')"
-
-  if [ "$INSTALLED_VERSION" = "$SQLX_VERSION" ]; then
-    echo "sqlx-cli $INSTALLED_VERSION already installed"
-    exit 0
-  fi
-
-  echo "sqlx-cli version mismatch: installed=$INSTALLED_VERSION required=$SQLX_VERSION"
+if ! command -v sqlx >/dev/null 2>&1; then
+  echo "sqlx-cli ${SQLX_VERSION} is not installed in this image."
+  echo "Rebuild the dev image. Boot does not compile sqlx-cli."
+  exit 1
 fi
 
-echo "installing sqlx-cli $SQLX_VERSION from mounted project lock context"
+INSTALLED_VERSION="$(sqlx --version | awk '{print $2}')"
+if [[ "$INSTALLED_VERSION" != "$SQLX_VERSION" ]]; then
+  echo "sqlx-cli version mismatch: installed=${INSTALLED_VERSION} required=${SQLX_VERSION}"
+  echo "Rebuild the dev image so it matches Cargo.lock."
+  exit 1
+fi
 
-cargo install sqlx-cli \
-  --version "$SQLX_VERSION" \
-  --no-default-features \
-  --features native-tls,postgres \
-  --root /cargo-tools
+echo "sqlx-cli ${INSTALLED_VERSION}"
