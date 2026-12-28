@@ -209,7 +209,7 @@ Start the dev environment:
 docker compose up --watch
 ```
 
-The dev container runs `scripts/dev-boot.sh` → `cargo fetch` → `cargo watch` → `scripts/dev-run.sh`.
+The dev container runs `scripts/dev-boot.sh` → checks `sqlx-cli` → `cargo fetch` → `cargo watch` → `scripts/dev-run.sh`. Boot uses the nightly recorded in the image. It does not download a newer nightly, and it does not compile `sqlx-cli`. Rebuild the dev image when the sqlx version in `Cargo.lock` changes.
 
 `dev-run.sh` runs `scripts/migrate.sh` then `cargo run`. If migrations fail, the watcher stays alive and retries on the next file change.
 
