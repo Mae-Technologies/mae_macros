@@ -250,14 +250,77 @@ pub fn schema_root(args: TokenStream, input: TokenStream) -> TokenStream {
     )
 }
 
-/// Books table. Same columns as [`schema`], including `sys_client`.
+/// Books table. Same injected columns as [`schema`], including `sys_client`.
 ///
-/// Emits `select`, `select_as_queue`, `try_create`, and `try_edit`.
-/// Does not emit `insert`, `update`, or `delete`. `try_create` and `try_edit`
-/// start with `confirm_ctx(ctx)?` and then one `PostingController::attempt`.
-/// Create's undo sets `posting_status` to `reversed` when the struct has that
-/// column. Otherwise it sets `status` to `deleted`. Edit's undo writes the
-/// prior row back. Neither undo is a `DELETE`.
+/// `#[trx_schema(CtxType, "schema_name")]` is the write path for a row that has
+/// to move with the rest of a posting: the chart of accounts, the journal, the
+/// general ledger, or a subledger. A setup screen, a catalog row, or a plain
+/// read stays on [`schema`].
+///
+/// # What it emits
+///
+/// - `select` — `SELECT *` on the caller's pool. Login `app` and login `queue`
+///   both use it. It does not call `confirm_ctx`.
+/// - `select_as_queue` — the same statement as `select`. It does not check the
+///   login. Use it when the context was already recorded as `queue`.
+/// - `try_create` — insert one row inside one posting attempt.
+/// - `try_edit` — update one row by id inside one posting attempt.
+///
+/// It does not emit `insert`, `update`, or `delete`. [`MaeRepo`] still
+/// generates `InsertRow` and `UpdateRow`. Those are the arguments. They are
+/// not write methods.
+///
+/// # How a write runs
+///
+/// Both write methods take `ctx: &CtxType`. The first line is
+/// `mae::posting::confirm_ctx(ctx)?`. `ctx` is already a reference. Passing
+/// `&&CtxType` does not compile against `confirm_ctx`. The function returns
+/// before SQL unless that context was recorded with database login `queue`.
+///
+/// A refused login is `Err(ConfirmError)`. After the login check, the method
+/// pushes one `PostingController` step and returns `Ok(PostingReport)`. A SQL
+/// failure is still `Ok`. Read `success`, `failed_step`, `completed_steps`,
+/// `fail_success`, and `errors`. `fail_success` is `1` when every undo
+/// succeeded, `0` when nothing had to be undone, and `-1` when an undo failed.
+///
+/// Create inserts `created_by` from the session user and stores the new id on
+/// the step. Edit reads the current row, updates `updated_by`, and keeps that
+/// prior row for undo. A missing session user fails the step and writes
+/// nothing.
+///
+/// # Undo
+///
+/// Undo is an `UPDATE`. It is never a `DELETE`.
+///
+/// Create's undo runs only when an id was stored. If the struct has a
+/// `posting_status` field, undo sets that column to `reversed`. If it does
+/// not, undo sets `status` to `deleted`.
+///
+/// Edit's undo writes the prior columns back over the row.
+///
+/// # Arguments
+///
+/// Same positions as [`schema`]: the context type, then the qualified table
+/// name (`"app.journal"`). Named fields only. Do not redeclare the columns
+/// [`schema`] injects.
+///
+/// The calling crate needs `mae` 0.5.1 or newer, because that release exports
+/// `posting::confirm_ctx`. It also needs `sqlx` 0.9. The SQL is built as a
+/// `String` and passed through `sqlx::AssertSqlSafe`.
+///
+/// # Example
+///
+/// ```rust,ignore
+/// use mae_macros::trx_schema;
+///
+/// #[trx_schema(AppContext, "app.journal")]
+/// pub struct Journal {
+///     pub journal_date: chrono::NaiveDate,
+///     pub posting_status: String,
+/// }
+/// // try_create(ctx, row) inserts. A later undo sets posting_status to reversed.
+/// // try_edit(ctx, id, row) updates and can restore the prior row.
+/// ```
 #[proc_macro_attribute]
 pub fn trx_schema(args: TokenStream, input: TokenStream) -> TokenStream {
     bound_schema::expand_attr(

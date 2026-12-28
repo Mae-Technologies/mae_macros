@@ -2,12 +2,12 @@
 
 Procedural macros for [Mae-Technologies](https://github.com/Mae-Technologies) micro-services.
 
-Requires the [`mae`](https://crates.io/crates/mae) runtime crate — macros expand into code that calls `mae::app`, `mae::repo`, and `mae::testing` types.
+Requires the [`mae`](https://crates.io/crates/mae) runtime crate — macros expand into code that calls `mae::app`, `mae::repo`, `mae::posting`, and `mae::testing` types. `#[trx_schema]` needs `mae` 0.5.1 or newer, because that is the release that exports `posting::confirm_ctx`.
 
 ```toml
 [dependencies]
-mae = "0.3"
-mae_macros = "0.1"
+mae = "0.5.1"
+mae_macros = "0.1.10"
 ```
 
 For development rules, see [DEVELOPMENT.md](DEVELOPMENT.md).
@@ -19,6 +19,7 @@ For development rules, see [DEVELOPMENT.md](DEVELOPMENT.md).
 - [`#[run_app]`](#run_app) — Actix-Web server setup wrapper
 - [`#[schema]`](#schema) — Postgres schema binding with standard audit columns
 - [`#[schema_root]`](#schema_root) — Like `schema` but without `sys_client` FK
+- [`#[trx_schema]`](#trx_schema) — Books post and edit. `select`, `try_create`, `try_edit`. No `insert`, `update`, or `delete`
 - [`#[derive(MaeRepo)]`](#maerepo-derive) — SQL helper type generation
 - [`#[mae_test]`](#mae_test) — Async journey test harness
 
@@ -110,6 +111,71 @@ pub struct SysClientRepo {
 }
 // Like #[schema] but without `sys_client: i32`.
 ```
+
+---
+
+## `#[trx_schema]`
+
+Books table. Same injected columns as [`#[schema]`](#schema), including `sys_client`.
+
+### What it does
+
+`#[trx_schema(CtxType, "app.journal")]` is how a row joins a posting. The chart of accounts, the journal, the general ledger, and a subledger use it. A setup screen or a plain catalog row stays on `#[schema]`.
+
+The macro emits four methods and nothing else that writes:
+
+| Method | Who can call it | What it does |
+|---|---|---|
+| `select` | `app` and `queue` | `SELECT *` on the caller's pool. Does not call `confirm_ctx`. |
+| `select_as_queue` | the caller you pass | The same statement as `select`. It does not check the login. |
+| `try_create` | `queue` only | Inserts one row inside one `PostingController` attempt. |
+| `try_edit` | `queue` only | Updates one row by id inside one attempt. |
+
+It does not emit `insert`, `update`, or `delete`. `InsertRow` and `UpdateRow` still exist. They are the arguments to `try_create` and `try_edit`.
+
+### How a write runs
+
+`try_create(ctx, row)` and `try_edit(ctx, id, row)` take a reference to the context. The first line is `mae::posting::confirm_ctx(ctx)?`. Pass the reference once. `confirm_ctx` returns before SQL unless that context was recorded with database login `queue`.
+
+A refused login is `Err(ConfirmError)`. After the check, the method returns `Ok(PostingReport)`. A SQL failure is still `Ok`. Read the report:
+
+- `success` — every step executed.
+- `failed_step` — the step that failed, when there is one.
+- `completed_steps` — steps that finished before the failure.
+- `fail_success` — `1` when every undo succeeded, `0` when nothing had to be undone, `-1` when an undo failed.
+- `errors` — execute and undo messages.
+
+Create stores `created_by` from the session user. Edit reads the current row, sets `updated_by`, and keeps that prior row. A missing session user fails the step and writes nothing.
+
+### Undo
+
+Undo is an `UPDATE`. It is never a `DELETE`.
+
+Create's undo runs only after an id was stored. When the struct has `posting_status`, undo sets that column to `reversed`. When it does not, undo sets `status` to `deleted`.
+
+Edit's undo writes the prior columns back.
+
+### When to use it
+
+Use it for a table whose insert or edit has to stay cohesive with the queue attempt. The queue service is the outer attempt. This method is the inner attempt for one table. Call it on the `queue` pool. A bookkeeper route does not call it.
+
+`#[schema]` and `#[schema_root]` stay two macros. Their shared expansion is one helper. `#[trx_schema]` uses that helper for the columns, then adds the four methods above.
+
+### Example
+
+```rust,ignore
+use mae_macros::trx_schema;
+
+#[trx_schema(AppContext, "app.journal")]
+pub struct Journal {
+    pub journal_date: chrono::NaiveDate,
+    pub posting_status: String,
+}
+// try_create inserts. A later undo sets posting_status to reversed.
+// try_edit updates and can restore the prior row.
+```
+
+The calling crate needs `mae` 0.5.1 or newer and `sqlx` 0.9. The generated SQL is a `String` passed through `sqlx::AssertSqlSafe`.
 
 ---
 

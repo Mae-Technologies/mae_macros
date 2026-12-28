@@ -287,8 +287,8 @@ pub fn to_row(ast: &DeriveInput, attr_black_list: Vec<String>) -> (Body, BodyIde
         }
     };
 
-    let is_insert_row = attr_black_list.contains(&"update_only".to_string());
-    let _is_update_row = !is_insert_row && attr_black_list.contains(&"insert_only".to_string());
+    let is_insert_row = attr_black_list.iter().any(|item| item == "update_only");
+    let _is_update_row = !is_insert_row && attr_black_list.iter().any(|item| item == "insert_only");
 
     let body_ident = if is_insert_row {
         quote! { InsertRow}
